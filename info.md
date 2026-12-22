@@ -1,5 +1,10 @@
 HA-PSN exposes PlayStation Network account data and, optionally, a distinct physical PS5 Console Status.
 
+Version 0.11.0 splits the media player into a console player and a PlayStation App
+player with fixed identities. The console player uses the local PS5 status first,
+then power (new option, 40 W by default), then PSN. The PlayStation App can no
+longer turn the console on or replace its player after a restart.
+
 Version 0.10.3 removes the deprecated connection-class constant for HA 2026.11,
 updates tested PSNAWP/rate-limiter dependencies, and reduces polling during
 consecutive PSN server failures to a maximum five-minute interval. Successful

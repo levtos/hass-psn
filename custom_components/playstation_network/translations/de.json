@@ -32,12 +32,14 @@
           "attributes_as_entities": "Zusätzliche attribute als entitäten erstellen",
           "ps5_host": "PS5-Host oder IP-Adresse",
           "power_sensor": "Leistungssensor",
-          "rest_mode_threshold": "Leistungsschwelle für Offline"
+          "rest_mode_threshold": "Leistungsschwelle für Offline",
+          "console_on_threshold": "Konsole gilt als an ab (Watt)"
         },
         "data_description": {
           "ps5_host": "Optionaler lokaler PS5-Host oder eine IP-Adresse für den physischen Konsolenstatus. Für Statusabfragen ist kein Pairing erforderlich.",
           "power_sensor": "Optionaler Leistungssensor als Fallback-Nachweis, dass eine nicht erreichbare PS5 ausgeschaltet ist.",
-          "rest_mode_threshold": "Eine nicht erreichbare PS5 gilt nur bei einer Leistung kleiner oder gleich diesem Wert als ausgeschaltet."
+          "rest_mode_threshold": "Eine nicht erreichbare PS5 gilt nur bei einer Leistung kleiner oder gleich diesem Wert als ausgeschaltet.",
+          "console_on_threshold": "Ohne lokale Antwort der PS5 gilt die Konsole im Media-Player ab dieser Leistung als eingeschaltet, darunter als aus."
         }
       }
     }

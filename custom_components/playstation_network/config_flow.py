@@ -24,10 +24,12 @@ from psnawp_api.psnawp import PSNAWP
 from pyrate_limiter import Duration, Rate
 
 from .const import (
+    CONF_CONSOLE_ON_THRESHOLD,
     CONF_EXPOSE_ATTRIBUTES_AS_ENTITIES,
     CONF_POWER_SENSOR,
     CONF_PS5_HOST,
     CONF_REST_MODE_THRESHOLD,
+    DEFAULT_CONSOLE_ON_THRESHOLD,
     DEFAULT_REST_MODE_THRESHOLD,
     DOMAIN,
 )
@@ -282,6 +284,20 @@ class PlaystationNetworkOptionsFlowHandler(config_entries.OptionsFlow):
                     ): selector.NumberSelector(
                         selector.NumberSelectorConfig(
                             min=0,
+                            step=0.1,
+                            mode=selector.NumberSelectorMode.BOX,
+                            unit_of_measurement="W",
+                        )
+                    ),
+                    vol.Required(
+                        CONF_CONSOLE_ON_THRESHOLD,
+                        default=self.config_entry.options.get(
+                            CONF_CONSOLE_ON_THRESHOLD,
+                            DEFAULT_CONSOLE_ON_THRESHOLD,
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=1,
                             step=0.1,
                             mode=selector.NumberSelectorMode.BOX,
                             unit_of_measurement="W",

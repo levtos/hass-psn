@@ -32,12 +32,14 @@
           "attributes_as_entities": "Criar atributos adicionais como entidades",
           "ps5_host": "Host ou endereço IP do PS5",
           "power_sensor": "Sensor de potência",
-          "rest_mode_threshold": "Limite de potência offline"
+          "rest_mode_threshold": "Limite de potência offline",
+          "console_on_threshold": "Console considerado ligado a partir de (watts)"
         },
         "data_description": {
           "ps5_host": "Host local ou endereço IP opcional do PS5 para o estado físico do console. Consultas de estado não exigem pareamento.",
           "power_sensor": "Sensor de potência opcional como evidência alternativa de que um PS5 inacessível está desligado.",
-          "rest_mode_threshold": "Um PS5 inacessível só é considerado offline quando a potência é menor ou igual a este valor."
+          "rest_mode_threshold": "Um PS5 inacessível só é considerado offline quando a potência é menor ou igual a este valor.",
+          "console_on_threshold": "Sem resposta local do PS5, o reprodutor do console fica ligado quando a potência é maior ou igual a este valor."
         }
       }
     }

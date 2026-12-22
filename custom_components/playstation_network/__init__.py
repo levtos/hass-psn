@@ -30,6 +30,7 @@ from .const import (
     PSN_COORDINATOR,
 )
 from .coordinator import PsnCoordinator
+from .player_state import PS5, player_unique_id
 
 PLATFORMS: list[Platform] = [
     Platform.MEDIA_PLAYER,
@@ -110,8 +111,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             new = f"{coordinator.data.get('username').lower()}_psn_trophy_level"
             return {"new_unique_id": entry.unique_id.replace("psn_psn_trophies", new)}
         if entry.domain == Platform.MEDIA_PLAYER and entry.unique_id == "PS5_console":
-            new = f"{coordinator.data.get('username').lower()}_{coordinator.data.get('platform').get('platform').lower()}_console"
-            return {"new_unique_id": entry.unique_id.replace("PS5_console", new)}
+            return {"new_unique_id": player_unique_id(coordinator.data["username"], PS5)}
 
         # No migration needed
         return None

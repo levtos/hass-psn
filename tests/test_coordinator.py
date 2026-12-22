@@ -29,7 +29,7 @@ from requests.exceptions import ChunkedEncodingError, ConnectionError, SSLError,
 from custom_components import playstation_network as integration
 from custom_components.playstation_network import coordinator as coordinator_module
 from custom_components.playstation_network.coordinator import PsnCoordinator
-from custom_components.playstation_network.media_player import MediaPlayer
+from custom_components.playstation_network.media_player import PsnConsolePlayer
 from custom_components.playstation_network.sensor import (
     PSN_ADDITIONAL_SENSOR,
     PSN_SENSOR,
@@ -319,7 +319,7 @@ async def test_sensors_and_media_player_follow_snapshot_and_failure_state(psn):
     await psn.coordinator.async_refresh()
     sensor = PsnSensor(psn.coordinator, PSN_SENSOR[1])
     attribute = PsnAttributeSensor(psn.coordinator, PSN_ADDITIONAL_SENSOR[0])
-    player = MediaPlayer(psn.coordinator)
+    player = PsnConsolePlayer(psn.coordinator, None, {}, "PS5")
     assert sensor.available and attribute.available and player.available
     assert player.media_title == "TEST00001"
 
