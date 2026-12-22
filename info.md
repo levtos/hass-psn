@@ -1,5 +1,12 @@
 HA-PSN exposes PlayStation Network account data and, optionally, a distinct physical PS5 Console Status.
 
+Version 1.0.0 is a complete overhaul. Game values always show the running or last
+played game, also with the console off, during a PSN outage and after a restart.
+New are values for trophies, account, library and sessions, an event for each new
+trophy, and optional entities for friends and message groups. Play Duration is now
+a number in hours. All existing entity IDs and options stay. Requires Home
+Assistant 2026.12.
+
 Version 0.11.0 splits the media player into a console player and a PlayStation App
 player with fixed identities. The console player uses the local PS5 status first,
 then power (new option, 40 W by default), then PSN. The PlayStation App can no
