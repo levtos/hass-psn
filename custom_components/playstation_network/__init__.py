@@ -83,7 +83,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PsnConfigEntry) -> bool:
 
     local = None
     if ps5_host := (entry.options.get(CONF_PS5_HOST) or "").strip():
-        local = Ps5ConsoleCoordinator(hass, ps5_host)
+        local = Ps5ConsoleCoordinator(hass, ps5_host, entry)
         await local.async_refresh()
 
     data = {**entry.data, CONF_USERNAME: username}

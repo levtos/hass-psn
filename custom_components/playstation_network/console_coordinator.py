@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from ps5_remoteplay import DeviceNotFound, DeviceStatus, PS5Error, get_device
@@ -16,12 +17,15 @@ _LOGGER = logging.getLogger(__name__)
 class Ps5ConsoleCoordinator(DataUpdateCoordinator[DeviceStatus | None]):
     """Poll local PS5 status independently from PSN cloud data."""
 
-    def __init__(self, hass: HomeAssistant, host: str) -> None:
+    def __init__(
+        self, hass: HomeAssistant, host: str, config_entry: ConfigEntry
+    ) -> None:
         """Initialize the local console coordinator."""
         self.host = host
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=config_entry,
             name="PS5 local status",
             update_interval=DEVICE_SCAN_INTERVAL,
         )

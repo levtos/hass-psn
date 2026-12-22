@@ -4,6 +4,7 @@ import itertools
 import json
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import ACCOUNT_ID, DOMAIN, NPSSO, POWER, START, USERNAME
@@ -11,7 +12,9 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from ps5_remoteplay import DeviceNotFound
 
+from custom_components.playstation_network import console_coordinator
 from custom_components.playstation_network.diagnostics import (
     async_get_config_entry_diagnostics,
 )
@@ -629,3 +632,93 @@ async def test_all_new_entities_are_enabled_and_translated(ha):
         assert entity.disabled_by is None
         for table in (names["en"], names["de"], icons):
             assert table[entity.domain][entity.translation_key], entity.unique_id
+
+
+@pytest.fixture
+def local(monkeypatch):
+    """Answer the local PS5 query."""
+    device = SimpleNamespace(status=None)
+
+    async def get_device(_host, timeout):
+        if device.status is None:
+            raise DeviceNotFound
+        return SimpleNamespace(status=SimpleNamespace(value=device.status))
+
+    monkeypatch.setattr(console_coordinator, "get_device", get_device)
+    return device
+
+
+async def test_console_status_values_are_those_of_0_11_0(ha, local):
+    local.status = "AWAKE"
+    await start(ha, power=100, title=GAME_1, options={"ps5_host": "test-host"})
+    assert ha.value("psn_console_status") == "Playing"
+    ha.psn.title = None
+    await ha.advance(17)
+    assert ha.value("psn_console_status") == "Online"
+    local.status = "STANDBY"
+    await ha.advance(31)
+    assert ha.value("psn_console_status") == "Rest Mode"
+    assert ha.player.state == "off"
+    local.status = None
+    await ha.set_power(1)
+    await ha.advance(31)
+    assert ha.value("psn_console_status") == "Rest Mode"  # 45 s transition grace
+    await ha.advance(60)
+    assert ha.value("psn_console_status") == "Offline"
+    await ha.set_power(60)
+    assert ha.value("psn_console_status") == "unavailable"
+
+
+async def test_console_status_is_not_postponed_by_new_watt_values(ha):
+    await start(ha, power=1)
+    assert ha.value("psn_console_status") == "Offline"
+    for watts in (60, 61, 62, 63):
+        ha.hass.states.async_set(POWER, str(watts))
+        await ha.advance(2)
+    assert ha.value("psn_console_status") == "unavailable"
+    ha.hass.states.async_set(POWER, "2")
+    await ha.advance(2)
+    ha.hass.states.async_set(POWER, "64")
+    await ha.advance(10)
+    assert ha.value("psn_console_status") == "unavailable"
+
+
+async def test_local_answer_keeps_player_available_during_outage(ha, local):
+    local.status = "AWAKE"
+    ha.psn.title = GAME_1
+    await ha.add_entry(options={"ps5_host": "test-host"})
+    ha.psn.failures = {"basicPresences": ConnectionError("down")}
+    await ha.advance(120)
+    assert ha.player.state == "playing"
+
+
+async def test_unreadable_store_is_ignored(ha):
+    await start(ha)
+    ha.runtime.cache._content = lambda: {"game": {"unknown": 1}, "library": "broken"}
+    ha.hass.states.async_set(POWER, "0")
+    await ha.restart()
+    assert ha.value("psn_title_name_attr") == "First test game"
+
+
+async def test_removing_the_entry_deletes_the_stored_values(ha):
+    await start(ha)
+    await ha.runtime.cache.async_save()
+    path = ha.path / ".storage" / f"{DOMAIN}.{ha.entry.entry_id}"
+    assert path.exists()
+    await ha.hass.config_entries.async_remove(ha.entry.entry_id)
+    assert not path.exists()
+
+
+async def test_switched_off_option_removes_only_its_entities(ha):
+    await start(ha)
+    flow = ha.hass.config_entries.options
+    result = await flow.async_init(ha.entry.entry_id)
+    result = await flow.async_configure(
+        result["flow_id"], {"attributes_as_entities": False, "power_sensor": POWER}
+    )
+    await ha.settle()
+    assert result["type"] == "create_entry"
+    assert ha.entity_id("psn_play_duration_attr") is None
+    assert ha.entity_id("psn_status") is not None
+    assert ha.entity_id("last_played") is not None
+    assert ha.entry.options["power_sensor"] == POWER
