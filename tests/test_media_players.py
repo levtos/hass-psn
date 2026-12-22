@@ -1,6 +1,7 @@
 """Separate console and PlayStation App media players."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -13,14 +14,15 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components import playstation_network as integration
 from custom_components.playstation_network import config_flow, media_player
+from custom_components.playstation_network import console as console_module
+from custom_components.playstation_network.cache import CacheData
+from custom_components.playstation_network.console import ConsoleMonitor
 from custom_components.playstation_network.const import (
     CONF_CONSOLE_ON_THRESHOLD,
     CONF_POWER_SENSOR,
-    DOMAIN,
-    PS5_COORDINATOR,
-    PSN_COORDINATOR,
 )
-from custom_components.playstation_network.coordinator import PsnCoordinator
+from custom_components.playstation_network.coordinator import PresenceCoordinator
+from custom_components.playstation_network.models import Presence
 from custom_components.playstation_network.player_state import (
     active_console_title,
     derive_console_on,
@@ -36,26 +38,37 @@ PS4_ID = "test-account_ps4_console"
 APP_ID = "test-account_mobile_app_console"
 
 
-def psn_data(platform="PS5", online="online", title_format=None):
-    """Return a synthetic snapshot; platform=None means PSN omitted the block."""
-    return {
-        "username": "Test-Account",
-        "available": online == "online",
-        "platform": (
-            {"onlineStatus": online, "platform": platform} if platform else {}
+def psn_data(platform="PS5", online="online", title_format=None, primary=True):
+    """Return a synthetic presence; platform=None means PSN omitted the block."""
+    basic = {
+        "availability": "availableToPlay" if online == "online" else "unavailable",
+        "primaryPlatformInfo": (
+            {"onlineStatus": online, "platform": platform}
+            if platform
+            else primary and {}
         ),
-        "title_metadata": (
-            {
-                "npTitleId": "TEST00001",
-                "titleName": "Test title",
-                "format": title_format,
-                "conceptIconUrl": "https://example.invalid/ps5",
-                "npTitleIconUrl": "https://example.invalid/ps4",
-            }
+        "gameTitleInfoList": (
+            [
+                {
+                    "npTitleId": "TEST00001",
+                    "titleName": "Test title",
+                    "format": title_format,
+                    "conceptIconUrl": "https://example.invalid/ps5",
+                    "npTitleIconUrl": "https://example.invalid/ps4",
+                }
+            ]
             if title_format
-            else {}
+            else []
         ),
     }
+    return Presence.from_api({"basicPresence": basic})
+
+
+def english_name(player):
+    """Return the name users see; it comes from the translation."""
+    path = Path(media_player.__file__).parent / "translations" / "en.json"
+    names = json.loads(path.read_text("utf-8"))["entity"]["media_player"]
+    return names[player.translation_key]["name"]
 
 
 @pytest_asyncio.fixture
@@ -69,7 +82,7 @@ async def env(tmp_path, monkeypatch):
         timers.append(timer)
         return lambda: setattr(timer, "cancelled", True)
 
-    monkeypatch.setattr(media_player, "async_call_later", call_later)
+    monkeypatch.setattr(console_module, "async_call_later", call_later)
     monkeypatch.setattr(media_player.er, "async_get", Mock())
 
     async def setup(data, *, registered=(), local=None, power=None, options=None):
@@ -78,8 +91,8 @@ async def env(tmp_path, monkeypatch):
             "async_entries_for_config_entry",
             Mock(return_value=[SimpleNamespace(unique_id=uid) for uid in registered]),
         )
-        coordinator = PsnCoordinator(hass, Mock(), Mock(), Mock())
-        coordinator.data = {**coordinator.data, **data}
+        coordinator = PresenceCoordinator(hass, Mock(), Mock())
+        coordinator.data = data
         local_coordinator = None
         if local is not None:
             local_coordinator = SimpleNamespace(
@@ -96,10 +109,20 @@ async def env(tmp_path, monkeypatch):
         if power is not None:
             hass.states.async_set(POWER, str(power))
             options[CONF_POWER_SENSOR] = POWER
-        entry = SimpleNamespace(entry_id="test", options=options)
-        hass.data[DOMAIN] = {
-            "test": {PSN_COORDINATOR: coordinator, PS5_COORDINATOR: local_coordinator}
-        }
+        entry = SimpleNamespace(
+            entry_id="test",
+            options=options,
+            async_create_background_task=lambda _hass, task, _name: task.close(),
+        )
+        monitor = ConsoleMonitor(hass, entry, local_coordinator, coordinator)
+        monitor.async_start()
+        entry.runtime_data = SimpleNamespace(
+            username="Test-Account",
+            presence=coordinator,
+            monitor=monitor,
+            game=SimpleNamespace(data=None, async_add_listener=lambda _: lambda: None),
+            cache=SimpleNamespace(data=CacheData()),
+        )
         players = []
         await media_player.async_setup_entry(hass, entry, players.extend)
         for player in players:
@@ -112,6 +135,7 @@ async def env(tmp_path, monkeypatch):
             app=app,
             coordinator=coordinator,
             local=local_coordinator,
+            monitor=monitor,
         )
 
     try:
@@ -122,14 +146,23 @@ async def env(tmp_path, monkeypatch):
 
 async def test_start_with_app_keeps_console_identity(env):
     result = await env.setup(psn_data("MOBILE_APP"), registered=[PS5_ID, APP_ID])
-    assert (result.console.unique_id, result.console.name) == (PS5_ID, "PS5 Console")
-    assert (result.app.unique_id, result.app.name) == (APP_ID, "PlayStation App")
-    assert result.app.icon == "mdi:cellphone"
+    assert (result.console.unique_id, english_name(result.console)) == (
+        PS5_ID,
+        "PS5 Console",
+    )
+    assert (result.app.unique_id, english_name(result.app)) == (
+        APP_ID,
+        "PlayStation App",
+    )
+    icons = json.loads(
+        Path(media_player.__file__).with_name("icons.json").read_text("utf-8")
+    )["entity"]["media_player"]
+    assert icons[result.app.translation_key]["default"] == "mdi:cellphone"
 
 
-@pytest.mark.parametrize("platform", [{}, None])
-async def test_start_without_platform_creates_both_players(env, platform):
-    result = await env.setup({**psn_data(None), "platform": platform})
+@pytest.mark.parametrize("primary", [True, None])
+async def test_start_without_platform_creates_both_players(env, primary):
+    result = await env.setup(psn_data(None, primary=primary))
     assert result.console.unique_id == PS5_ID
     assert result.app.unique_id == APP_ID
     assert result.console.state is MediaPlayerState.OFF
@@ -137,7 +170,12 @@ async def test_start_without_platform_creates_both_players(env, platform):
 
 
 async def test_missing_title_block_does_not_raise(env):
-    result = await env.setup({**psn_data("PS5"), "title_metadata": None})
+    presence = {
+        "availability": "availableToPlay",
+        "primaryPlatformInfo": {"onlineStatus": "online", "platform": "PS5"},
+        "gameTitleInfoList": None,
+    }
+    result = await env.setup(Presence.from_api({"basicPresence": presence}))
     assert result.console.state is MediaPlayerState.ON
     assert result.console.media_image_url is None
 
@@ -145,12 +183,15 @@ async def test_missing_title_block_does_not_raise(env):
 async def test_platform_changes_never_change_identities(env):
     result = await env.setup(psn_data("PS5"))
     for platform in ("MOBILE_APP", "PS5", "PSPC", None):
-        result.coordinator.data = {**result.coordinator.data, **psn_data(platform)}
-        assert (result.console.unique_id, result.console.name) == (
+        result.coordinator.data = psn_data(platform)
+        assert (result.console.unique_id, english_name(result.console)) == (
             PS5_ID,
             "PS5 Console",
         )
-        assert (result.app.unique_id, result.app.name) == (APP_ID, "PlayStation App")
+        assert (result.app.unique_id, english_name(result.app)) == (
+            APP_ID,
+            "PlayStation App",
+        )
 
 
 async def test_psn_failure_does_not_change_identities(env):
@@ -166,7 +207,10 @@ async def test_ps4_only_account_stays_ps4(env):
     result = await env.setup(
         psn_data("PS4", title_format="ps4"), registered=[PS4_ID, APP_ID]
     )
-    assert (result.console.unique_id, result.console.name) == (PS4_ID, "PS4 Console")
+    assert (result.console.unique_id, english_name(result.console)) == (
+        PS4_ID,
+        "PS4 Console",
+    )
     assert result.console.state is MediaPlayerState.PLAYING
     assert result.console.media_image_url == "https://example.invalid/ps4"
 
@@ -248,8 +292,8 @@ async def test_invalid_power_falls_back_to_psn(env):
 async def test_only_console_titles_count():
     assert derive_power_evidence(None, 40) is None
     assert active_console_title(psn_data("PSPC", title_format="PSPC")) is None
-    without_format = psn_data("PS5", title_format="PS5")
-    del without_format["title_metadata"]["format"]
+    data = psn_data("PS5", title_format="PS5")
+    without_format = replace(data, title=replace(data.title, format=None))
     assert active_console_title(without_format) is None
 
 
@@ -291,6 +335,7 @@ async def test_unload_removes_timer_and_listeners(env):
     # Entity.async_remove needs a full platform; run its two cleanup steps.
     result.console._call_on_remove_callbacks()
     await result.console.async_will_remove_from_hass()
+    result.monitor.async_stop()
     assert env.timers[0].cancelled
     assert not result.local.listeners
     env.hass.states.async_set(POWER, "0")
@@ -299,41 +344,47 @@ async def test_unload_removes_timer_and_listeners(env):
     assert len(env.timers) == 1
 
 
-@pytest.mark.parametrize("platform", ["MOBILE_APP", None])
-async def test_legacy_migration_uses_fixed_console_id(env, monkeypatch, platform):
-    """Run the real entry setup up to the version 1 entity migration."""
-
-    class Migrated(Exception):
-        pass
-
-    coordinator = SimpleNamespace(
-        data=psn_data(platform), async_config_entry_first_refresh=AsyncMock()
-    )
-    monkeypatch.setattr(integration, "PSNAWP", Mock())
-    monkeypatch.setattr(integration, "PsnCoordinator", Mock(return_value=coordinator))
+async def test_legacy_migration_uses_fixed_console_id(env, monkeypatch):
+    """Run the real entry migration; it no longer depends on live PSN data."""
     monkeypatch.setattr(
-        integration.discovery, "async_load_platform", AsyncMock(return_value=None)
+        integration.dr, "async_entries_for_config_entry", Mock(return_value=[])
     )
+    monkeypatch.setattr(integration.dr, "async_get", Mock())
+    registry = Mock()
+    registry.async_get_entity_id.return_value = None
+    monkeypatch.setattr(integration.er, "async_get", Mock(return_value=registry))
     migrated = []
 
     async def migrate(_hass, _entry_id, migrate_entry):
-        entity = SimpleNamespace(domain="media_player", unique_id="PS5_console")
-        migrated.append(migrate_entry(entity))
-        raise Migrated
+        for domain, unique_id in (
+            ("media_player", "PS5_console"),
+            ("sensor", "psn_psn_status"),
+            ("sensor", "psn_psn_trophies"),
+            ("sensor", "unrelated"),
+        ):
+            entity = SimpleNamespace(domain=domain, unique_id=unique_id)
+            migrated.append(migrate_entry(entity))
 
     monkeypatch.setattr(integration.er, "async_migrate_entries", migrate)
+    env.hass.config_entries = Mock()
     entry = SimpleNamespace(
         entry_id="test",
         title="Test",
-        unique_id="test",
+        unique_id="Test-Account",
         version=1,
         data={"npsso": "test-only"},
         options={},
     )
-    with pytest.raises(Migrated):
-        await integration.async_setup_entry(env.hass, entry)
-    await env.hass.async_block_till_done()
-    assert migrated == [{"new_unique_id": PS5_ID}]
+    assert await integration.async_migrate_entry(env.hass, entry)
+    assert migrated == [
+        {"new_unique_id": PS5_ID},
+        {"new_unique_id": "test-account_psn_status"},
+        {"new_unique_id": "test-account_psn_trophy_level"},
+        None,
+    ]
+    env.hass.config_entries.async_update_entry.assert_called_once_with(
+        entry, data={"npsso": "test-only", "username": "Test-Account"}, version=4
+    )
 
 
 async def test_options_flow_offers_threshold_with_default(monkeypatch):

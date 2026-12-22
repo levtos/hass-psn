@@ -1,0 +1,184 @@
+{
+  "entity": {
+    "sensor": {
+      "trophy_level": {
+        "default": "mdi:trophy"
+      },
+      "status": {
+        "default": "mdi:account-circle-outline"
+      },
+      "playstation_plus": {
+        "default": "mdi:gamepad-outline"
+      },
+      "about_me": {
+        "default": "mdi:comment-text-outline"
+      },
+      "console_status": {
+        "default": "mdi:sony-playstation"
+      },
+      "last_played": {
+        "default": "mdi:calendar-clock"
+      },
+      "first_played": {
+        "default": "mdi:calendar-start"
+      },
+      "average_session": {
+        "default": "mdi:timer-sand"
+      },
+      "game_trophies_earned": {
+        "default": "mdi:trophy-variant"
+      },
+      "game_trophies_total": {
+        "default": "mdi:trophy"
+      },
+      "game_trophies_open": {
+        "default": "mdi:trophy-outline"
+      },
+      "last_trophy": {
+        "default": "mdi:trophy-award"
+      },
+      "rarest_trophy": {
+        "default": "mdi:diamond-stone"
+      },
+      "easiest_open_trophy": {
+        "default": "mdi:target"
+      },
+      "trophies_platinum": {
+        "default": "mdi:trophy"
+      },
+      "trophies_gold": {
+        "default": "mdi:trophy"
+      },
+      "trophies_silver": {
+        "default": "mdi:trophy"
+      },
+      "trophies_bronze": {
+        "default": "mdi:trophy"
+      },
+      "trophies_total": {
+        "default": "mdi:trophy"
+      },
+      "last_online": {
+        "default": "mdi:account-clock"
+      },
+      "games_played": {
+        "default": "mdi:controller"
+      },
+      "games_completed": {
+        "default": "mdi:check-decagram"
+      },
+      "total_play_time": {
+        "default": "mdi:clock-outline"
+      },
+      "most_played_game": {
+        "default": "mdi:podium-gold"
+      },
+      "session_start": {
+        "default": "mdi:clock-start"
+      },
+      "session_duration": {
+        "default": "mdi:timer-outline"
+      },
+      "play_time_today": {
+        "default": "mdi:calendar-today"
+      },
+      "play_time_week": {
+        "default": "mdi:calendar-week"
+      },
+      "friends_online": {
+        "default": "mdi:account-multiple"
+      },
+      "title": {
+        "default": "mdi:gamepad-outline"
+      },
+      "platform": {
+        "default": "mdi:sony-playstation"
+      },
+      "description": {
+        "default": "mdi:card-text-outline"
+      },
+      "genres": {
+        "default": "mdi:shape-plus-outline"
+      },
+      "content_rating": {
+        "default": "mdi:check-decagram"
+      },
+      "star_rating": {
+        "default": "mdi:star"
+      },
+      "play_count": {
+        "default": "mdi:counter"
+      },
+      "play_duration": {
+        "default": "mdi:clock-time-four-outline"
+      },
+      "trophy_title_progress": {
+        "default": "mdi:trophy-outline"
+      },
+      "trophy_next_level_progress": {
+        "default": "mdi:trophy"
+      },
+      "trophy_platinum_total": {
+        "default": "mdi:trophy"
+      },
+      "trophy_gold_total": {
+        "default": "mdi:trophy"
+      },
+      "trophy_silver_total": {
+        "default": "mdi:trophy"
+      },
+      "trophy_bronze_total": {
+        "default": "mdi:trophy"
+      },
+      "trophy_platinum_earned": {
+        "default": "mdi:trophy-variant"
+      },
+      "trophy_gold_earned": {
+        "default": "mdi:trophy-variant"
+      },
+      "trophy_silver_earned": {
+        "default": "mdi:trophy-variant"
+      },
+      "trophy_bronze_earned": {
+        "default": "mdi:trophy-variant"
+      }
+    },
+    "binary_sensor": {
+      "playstation_plus": {
+        "default": "mdi:gamepad-outline"
+      }
+    },
+    "image": {
+      "avatar": {
+        "default": "mdi:face-man-profile"
+      },
+      "game_cover": {
+        "default": "mdi:image"
+      },
+      "last_trophy": {
+        "default": "mdi:trophy-award"
+      }
+    },
+    "media_player": {
+      "ps5_console": {
+        "default": "mdi:sony-playstation"
+      },
+      "ps4_console": {
+        "default": "mdi:sony-playstation"
+      },
+      "playstation_app": {
+        "default": "mdi:cellphone"
+      }
+    },
+    "event": {
+      "trophy_earned": {
+        "default": "mdi:trophy-award"
+      }
+    },
+    "notify": {
+      "group": {
+        "default": "mdi:message-text"
+      }
+    }
+  }
+}

@@ -1,660 +1,738 @@
-"""Platform for sensor integration."""
+"""Sensors of the PSN integration."""
 
-import logging
+from __future__ import annotations
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from time import monotonic
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
+    SensorStateClass,
 )
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.const import PERCENTAGE, UnitOfTime
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.typing import StateType
 
-from .const import (
-    CONF_EXPOSE_ATTRIBUTES_AS_ENTITIES,
-    CONF_POWER_SENSOR,
-    CONF_REST_MODE_THRESHOLD,
-    DEFAULT_REST_MODE_THRESHOLD,
-    DOMAIN,
-    POWER_SENSOR_DEBOUNCE_SECONDS,
-    PS5_COORDINATOR,
-    PSN_COORDINATOR,
-)
+from .console import PowerEvidence
 from .console_status import (
     CONSOLE_STATUS_TRANSITION_GRACE_SECONDS,
     derive_console_status,
     parse_power_value,
 )
-from .entity import PSNEntity
+from .const import (
+    CONF_EXPOSE_ATTRIBUTES_AS_ENTITIES,
+    CONF_POWER_SENSOR,
+    CONF_REST_MODE_THRESHOLD,
+    DEFAULT_REST_MODE_THRESHOLD,
+)
+from .coordinator import PsnConfigEntry, PsnRuntimeData
+from .entity import PsnEntity
+from .models import Account, Game, Library, Presence, Trophy, TrophyCounts
 from .status import derive_status
 
-_LOGGER = logging.getLogger(__name__)
+MAX_STATE_LENGTH = 255
+TROPHY_TYPES = ("platinum", "gold", "silver", "bronze")
+
+type Value = StateType | datetime
 
 
-@dataclass
-class PsnSensorEntityDescription(SensorEntityDescription):
-    """Class describing PSN sensor entities."""
+@dataclass(frozen=True, kw_only=True)
+class PsnSensorDescription(SensorEntityDescription):
+    """Describe a sensor: its value and the stage that updates it."""
 
-    value_fn: Callable = None
-    attributes_fn: Callable = None
-    unique_id: str = ""
-    description: str = ""
-
-
-def get_ps_plus_status(coordinator_data: any) -> str:
-    if coordinator_data.get("profile", {}).get("isPlus"):
-        return "Active"
-    return "Inactive"
+    source: str
+    value_fn: Callable[[PsnRuntimeData], Value]
+    attributes_fn: Callable[[PsnRuntimeData], dict[str, Any] | None] | None = None
+    unique_id: str | None = None
 
 
-def get_genres_as_string(coordinator_data: any) -> str:
-    """Convert a list of genres to a comma-separated string."""
-    genres = coordinator_data.get("genres", [])
-    if not genres:
-        return "Unknown"
-    return ", ".join(genre for genre in genres if genre).casefold().title()
+def _game(value: Callable[[Game], Value]) -> Callable[[PsnRuntimeData], Value]:
+    return lambda data: value(data.game.data) if data.game.data else None
 
 
-def get_status(coordinator_data: any) -> str:
-    """Returns online status"""
-    online_status = coordinator_data.get("platform", {}).get("onlineStatus")
-    has_active_title = (
-        online_status == "online"
-        and coordinator_data.get("available") is True
-        and coordinator_data.get("title_metadata", {}).get("npTitleId") is not None
-    )
-    return derive_status(online_status, has_active_title)
+def _account(value: Callable[[Account], Value]) -> Callable[[PsnRuntimeData], Value]:
+    return lambda data: value(data.account.data) if data.account.data else None
 
 
-def get_status_attr(coordinator_data: any) -> dict[str, str]:
-    """Parses status attributes"""
-    attrs: dict[str, str] = {
-        "name": None,
-        "description": None,
-        "platform": None,
-        "genres": None,
-        "content_rating": None,
-        "play_count": None,
-        "play_duration": None,
-        "star_rating": None,
-        "about_me": None,
-        "trophies": {
-            "platinum": None,
-            "gold": None,
-            "silver": None,
-            "bronze": None,
-        },
-        "earned_trophies": {
-            "platinum": None,
-            "gold": None,
-            "silver": None,
-            "bronze": None,
-        },
-        "trophy_progress": None,
+def _library(value: Callable[[Library], Value]) -> Callable[[PsnRuntimeData], Value]:
+    return lambda data: value(data.library.data) if data.library.data else None
+
+
+def _hours(seconds: float | None) -> float | None:
+    return round(seconds / 3600, 1) if seconds is not None else None
+
+
+def _text(value: str | None) -> str | None:
+    """Shorten a text to the length Home Assistant accepts as state."""
+    if value and len(value) > MAX_STATE_LENGTH:
+        return f"{value[: MAX_STATE_LENGTH - 3]}..."
+    return value
+
+
+def _counts(counts: TrophyCounts | None) -> dict[str, int | None]:
+    return {
+        key: getattr(counts, key) if counts is not None else None
+        for key in TROPHY_TYPES
     }
 
-    attrs["next_level_progress"] = coordinator_data.get("trophy_summary").progress
-    attrs["about_me"] = coordinator_data.get("profile").get("aboutMe")
 
-    if coordinator_data.get("title_metadata", {}).get("npTitleId"):
-        title = coordinator_data.get("title_details", [{}])[0]
-        title_trophies = coordinator_data.get("title_trophies", {})
-
-        attrs["name"] = title.get("name", "").title()
-        genres = title.get("genres", []) + title.get("subGenres", [])
-        attrs["genres"] = [item for item in genres if item != "N/A"]
-
-        description = ""
-        for desc in title.get("descriptions", [""]):
-            if desc.get("type") == "SHORT":
-                description = desc.get("desc", "").title()
-
-        if len(description) >= 252:
-            description = f"{description[0:252]}..."
-        attrs["description"] = description
-
-        attrs["platform"] = (
-            coordinator_data.get("presence", {})
-            .get("basicPresence", {})
-            .get("gameTitleInfoList", [""])[0]
-            .get("format", "")
-        )
-        attrs["content_rating"] = title.get("contentRating", {}).get("description", "")
-        attrs["star_rating"] = title.get("starRating", {}).get("score", 0)
-        attrs["trophies"] = title_trophies.defined_trophies
-        attrs["earned_trophies"] = title_trophies.earned_trophies
-        attrs["trophy_progress"] = title_trophies.progress
-
-        title_stats = None
-        for t in coordinator_data["recent_titles"]:
-            if t.title_id == coordinator_data.get("title_metadata").get("npTitleId"):
-                title_stats = t
-                break
-
-        if title_stats:
-            attrs["play_count"] = title_stats.play_count
-
-            formatted_duration, hours_duration = convert_time(
-                duration=title_stats.play_duration
-            )
-            attrs["play_duration"] = formatted_duration
-            attrs["play_duration_hours"] = hours_duration
-
-    return attrs
-
-
-def convert_time(duration: datetime) -> tuple[str, str]:
-    minutes, seconds = divmod(duration.seconds, 60)
-    hours, minutes = divmod(minutes, 60)
-
-    """Calculate total hours including days"""
-    total_hours = duration.days * 24 + hours
-    total_minutes = minutes
-
-    """Original formatted string"""
-    if duration.days > 1:
-        formatted_time = f"{duration.days} Days {hours}h"
-    elif duration.days == 1:
-        formatted_time = f"{duration.days} Day {hours}h"
-    else:
-        formatted_time = f"{hours}h {minutes}m"
-
-    """Hours format with minutes"""
-    hours_format = f"{total_hours}h {total_minutes}min"
-
-    return formatted_time, hours_format
-
-
-def get_trophy_attr(coordinator_data: any) -> dict[str, str]:
-    """Create the attributes for earned trophies."""
-    attrs: dict[str, str] = {
-        "platinum": 0,
-        "gold": 0,
-        "silver": 0,
-        "bronze": 0,
-        "next_level_progress": 0,
-    }
-    earned_trophies = coordinator_data.get("trophy_summary").earned_trophies
-
-    attrs["platinum"] = earned_trophies.platinum
-    attrs["gold"] = earned_trophies.gold
-    attrs["silver"] = earned_trophies.silver
-    attrs["bronze"] = earned_trophies.bronze
-    attrs["next_level_progress"] = coordinator_data.get("trophy_summary").progress
-    attrs["trophy_level"] = coordinator_data.get("trophy_summary").trophy_level
-    return attrs
-
-
-PSN_SENSOR: tuple[PsnSensorEntityDescription, ...] = (
-    PsnSensorEntityDescription(
-        key="trophy_summary",
-        native_unit_of_measurement=None,
-        name="Trophy Level",
-        icon="mdi:trophy",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_level",
-        value_fn=lambda data: data.get("trophy_summary").trophy_level,
-        attributes_fn=get_trophy_attr,
-    ),
-    PsnSensorEntityDescription(
-        key="status",
-        device_class=SensorDeviceClass.ENUM,
-        name="Status",
-        icon="mdi:account-circle-outline",
-        options=["Online", "Offline", "Playing"],
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_status",
-        value_fn=get_status,
-        attributes_fn=get_status_attr,
-    ),
-    PsnSensorEntityDescription(
-        key="has_playstation_plus",
-        device_class=SensorDeviceClass.ENUM,
-        name="Playstation Plus",
-        icon="mdi:gamepad-outline",
-        options=["Active", "Inactive"],
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="has_playstation_plus",
-        value_fn=get_ps_plus_status,
-    ),
-    PsnSensorEntityDescription(
-        key="about_me",
-        native_unit_of_measurement=None,
-        name="About Me",
-        icon="mdi:comment-text-outline",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="about_me",
-        value_fn=lambda data: data.get("profile").get("aboutMe"),
-    ),
-)
-
-CONSOLE_STATUS_SENSOR = PsnSensorEntityDescription(
-    key="console_status",
-    device_class=SensorDeviceClass.ENUM,
-    name="Console Status",
-    icon="mdi:sony-playstation",
-    options=["Online", "Offline", "Playing", "Rest Mode"],
-    entity_registry_enabled_default=True,
-    has_entity_name=True,
-    unique_id="psn_console_status",
-)
-
-PSN_ADDITIONAL_SENSOR: tuple[PsnSensorEntityDescription, ...] = (
-    PsnSensorEntityDescription(
-        key="name",
-        native_unit_of_measurement=None,
-        name="Title",
-        icon="mdi:gamepad-outline",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_title_name_attr",
-        value_fn=lambda data: data.get("name"),
-    ),
-    PsnSensorEntityDescription(
-        key="platform",
-        native_unit_of_measurement=None,
-        name="Platform",
-        icon="mdi:sony-playstation",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_platform_attr",
-        value_fn=lambda data: data.get("platform"),
-    ),
-    PsnSensorEntityDescription(
-        key="description",
-        native_unit_of_measurement=None,
-        name="Description",
-        icon="mdi:card-text-outline",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_title_description_attr",
-        value_fn=lambda data: data.get("description"),
-    ),
-    PsnSensorEntityDescription(
-        key="genres",
-        native_unit_of_measurement=None,
-        name="Genres",
-        icon="mdi:shape-plus-outline",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_title_genre_attr",
-        value_fn=get_genres_as_string,
-    ),
-    PsnSensorEntityDescription(
-        key="content_rating",
-        native_unit_of_measurement=None,
-        name="Content Rating",
-        icon="mdi:check-decagram",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_content_rating_attr",
-        value_fn=lambda data: data.get("content_rating"),
-    ),
-    PsnSensorEntityDescription(
-        key="star_rating",
-        native_unit_of_measurement=None,
-        name="Star Rating",
-        icon="mdi:star",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_star_rating_attr",
-        value_fn=lambda data: data.get("star_rating"),
-    ),
-    PsnSensorEntityDescription(
-        key="play_count",
-        native_unit_of_measurement=None,
-        name="Play Count",
-        icon="mdi:counter",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_play_count_attr",
-        value_fn=lambda data: data.get("play_count"),
-    ),
-    PsnSensorEntityDescription(
-        key="play_duration",
-        native_unit_of_measurement=None,
-        name="Play Duration",
-        icon="mdi:clock-time-four-outline",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_play_duration_attr",
-        value_fn=lambda data: data.get("play_duration"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_title_progress",
-        native_unit_of_measurement="%",
-        name="Trophy Title Progress",
-        icon="mdi:trophy-outline",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_title_progress_attr",
-        value_fn=lambda data: data.get("trophy_progress"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_next_level_progress",
-        native_unit_of_measurement="%",
-        name="Trophy Level Progress",
-        icon="mdi:trophy",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_next_level_progress_attr",
-        value_fn=lambda data: data.get("next_level_progress"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_platinum_total",
-        native_unit_of_measurement=None,
-        name="Total Platinum Trophies",
-        icon="mdi:trophy",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_platinum_total_attr",
-        value_fn=lambda data: data.get("trophies").get("platinum"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_gold_total",
-        native_unit_of_measurement=None,
-        name="Total Gold Trophies",
-        icon="mdi:trophy",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_gold_total_attr",
-        value_fn=lambda data: data.get("trophies").get("gold"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_silver_total",
-        native_unit_of_measurement=None,
-        name="Total Silver Trophies",
-        icon="mdi:trophy",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_silver_total_attr",
-        value_fn=lambda data: data.get("trophies").get("silver"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_bronze_total",
-        native_unit_of_measurement=None,
-        name="Total Bronze Trophies",
-        icon="mdi:trophy",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_bronze_total_attr",
-        value_fn=lambda data: data.get("trophies").get("bronze"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_platinum_earned",
-        native_unit_of_measurement=None,
-        name="Earned Platinum Trophies",
-        icon="mdi:trophy-variant",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_platinum_earned_attr",
-        value_fn=lambda data: data.get("earned_trophies").get("platinum"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_gold_earned",
-        native_unit_of_measurement=None,
-        name="Earned Gold Trophies",
-        icon="mdi:trophy-variant",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_gold_earned_attr",
-        value_fn=lambda data: data.get("earned_trophies").get("gold"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_silver_earned",
-        native_unit_of_measurement=None,
-        name="Earned Silver Trophies",
-        icon="mdi:trophy-variant",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_silver_earned_attr",
-        value_fn=lambda data: data.get("earned_trophies").get("silver"),
-    ),
-    PsnSensorEntityDescription(
-        key="trophy_bronze_earned",
-        native_unit_of_measurement=None,
-        name="Earned Bronze Trophies",
-        icon="mdi:trophy-variant",
-        entity_registry_enabled_default=True,
-        has_entity_name=True,
-        unique_id="psn_trophy_bronze_earned_attr",
-        value_fn=lambda data: data.get("earned_trophies").get("bronze"),
-    ),
-)
-
-
-async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entities):
-    """Add sensors for passed config_entry in HA."""
-    coordinator = hass.data[DOMAIN][config_entry.entry_id][PSN_COORDINATOR]
-    console_coordinator = hass.data[DOMAIN][config_entry.entry_id][PS5_COORDINATOR]
-
-    async_add_entities(
-        PsnSensor(coordinator, description) for description in PSN_SENSOR
+def has_active_title(presence: Presence) -> bool:
+    """Return whether PSN reports a running title on any device."""
+    return (
+        presence.online_status == "online"
+        and presence.available
+        and presence.title is not None
     )
-    async_add_entities(
-        [
-            PsnConsoleStatusSensor(
-                coordinator,
-                console_coordinator,
-                CONSOLE_STATUS_SENSOR,
-                config_entry,
-            )
+
+
+def get_status(data: PsnRuntimeData) -> str:
+    """Return the PSN status."""
+    presence = data.presence.data
+    return derive_status(presence.online_status, has_active_title(presence))
+
+
+def format_duration(seconds: float) -> str:
+    """Return a duration as text for the status attributes."""
+    minutes = int(seconds // 60)
+    days, hours = divmod(minutes // 60, 24)
+    if days:
+        return f"{days} Day{'s' if days > 1 else ''} {hours}h"
+    return f"{hours}h {minutes % 60}m"
+
+
+def get_status_attributes(data: PsnRuntimeData) -> dict[str, Any] | None:
+    """Return details of the running title."""
+    title = data.presence.data.title
+    if title is None:
+        return None
+    game = data.game.data
+    if game is None or game.title_id != title.title_id:
+        game = Game(title.title_id, name=title.name)
+    details, stats, progress = game.details, game.stats, game.trophy_progress
+    account = data.account.data
+    attributes = {
+        "name": game.name,
+        "description": _text(details.description) if details else None,
+        "platform": title.format,
+        "genres": list(details.genres) if details else None,
+        "content_rating": details.content_rating if details else None,
+        "play_count": stats.play_count if stats else None,
+        "play_duration": format_duration(stats.seconds) if stats else None,
+        "star_rating": details.star_rating if details else None,
+        "about_me": account.about_me if account else None,
+        "trophies": _counts(progress.defined if progress else None),
+        "earned_trophies": _counts(progress.earned if progress else None),
+        "trophy_progress": progress.progress if progress else None,
+        "next_level_progress": account.level_progress if account else None,
+    }
+    if stats:
+        minutes = int(stats.seconds // 60)
+        attributes["play_duration_hours"] = f"{minutes // 60}h {minutes % 60}min"
+    return attributes
+
+
+def get_level_attributes(data: PsnRuntimeData) -> dict[str, Any] | None:
+    """Return all earned trophies of the account."""
+    account = data.account.data
+    if account is None:
+        return None
+    return {
+        **_counts(account.trophies),
+        "next_level_progress": account.level_progress,
+        "trophy_level": account.trophy_level,
+    }
+
+
+def _trophy_attributes(trophy: Trophy | None) -> dict[str, Any] | None:
+    if trophy is None:
+        return None
+    return {
+        "type": trophy.type,
+        "game": trophy.game,
+        "rarity": trophy.rarity,
+        "earn_rate": trophy.earn_rate,
+        "earned_at": trophy.earned_at,
+        "detail": trophy.detail,
+    }
+
+
+def _easiest(data: PsnRuntimeData) -> Trophy | None:
+    return data.game.data.easiest_open_trophy if data.game.data else None
+
+
+def _easiest_name(data: PsnRuntimeData) -> str | None:
+    german = data.game.hass.config.language.startswith("de")
+    trophy = _easiest(data)
+    if trophy is None:
+        if data.game.data is None or data.game.data.trophy_progress is None:
+            return None
+        return "Keine" if german else "None"
+    if trophy.hidden:
+        return "Versteckte Trophäe" if german else "Hidden trophy"
+    return _text(trophy.name)
+
+
+def _easiest_attributes(data: PsnRuntimeData) -> dict[str, Any] | None:
+    """Return the trophy without revealing the content of a hidden one."""
+    trophy = _easiest(data)
+    if trophy is None:
+        return None
+    return {
+        "type": trophy.type,
+        "game": trophy.game,
+        "rarity": trophy.rarity,
+        "earn_rate": trophy.earn_rate,
+        "hidden": trophy.hidden,
+        "detail": None if trophy.hidden else trophy.detail,
+    }
+
+
+def _dlc_attributes(data: PsnRuntimeData) -> dict[str, Any] | None:
+    """Return the progress of each DLC trophy group."""
+    game = data.game.data
+    if game is None:
+        return None
+    groups: dict[str, list[Trophy]] = {}
+    for trophy in game.trophies:
+        if trophy.group_id not in (None, "default"):
+            groups.setdefault(trophy.group_id, []).append(trophy)
+    return {
+        "dlc": [
+            {
+                "name": game.dlc_names.get(group_id, group_id),
+                "earned": (earned := sum(item.earned for item in items)),
+                "total": len(items),
+                "progress": round(100 * earned / len(items)),
+            }
+            for group_id, items in sorted(groups.items())
         ]
+    }
+
+
+def _top_games(data: PsnRuntimeData) -> dict[str, Any] | None:
+    library = data.library.data
+    if library is None:
+        return None
+    return {
+        "top_games": [
+            {
+                "name": item.name,
+                "hours": _hours(item.seconds),
+                "play_count": item.play_count,
+            }
+            for item in library.top_games
+        ]
+    }
+
+
+def _progress(
+    value: Callable[[Any], int | None],
+) -> Callable[[PsnRuntimeData], Value]:
+    return _game(
+        lambda game: value(game.trophy_progress) if game.trophy_progress else None
     )
 
-    if config_entry.options.get(CONF_EXPOSE_ATTRIBUTES_AS_ENTITIES) is True:
-        async_add_entities(
-            PsnAttributeSensor(coordinator, description)
-            for description in PSN_ADDITIONAL_SENSOR
+
+SENSORS: tuple[PsnSensorDescription, ...] = (
+    PsnSensorDescription(
+        key="trophy_level",
+        unique_id="psn_trophy_level",
+        source="account",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_account(lambda account: account.trophy_level),
+        attributes_fn=get_level_attributes,
+    ),
+    PsnSensorDescription(
+        key="playstation_plus",
+        unique_id="has_playstation_plus",
+        source="account",
+        device_class=SensorDeviceClass.ENUM,
+        options=["Active", "Inactive"],
+        value_fn=_account(
+            lambda account: (
+                None
+                if account.is_plus is None
+                else ("Active" if account.is_plus else "Inactive")
+            )
+        ),
+    ),
+    PsnSensorDescription(
+        key="about_me",
+        source="account",
+        value_fn=_account(lambda account: _text(account.about_me)),
+    ),
+    # Running or last played game
+    PsnSensorDescription(
+        key="last_played",
+        source="game",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=_game(lambda game: game.last_played),
+    ),
+    PsnSensorDescription(
+        key="first_played",
+        source="game",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=_game(lambda game: game.stats.first_played if game.stats else None),
+    ),
+    PsnSensorDescription(
+        key="average_session",
+        source="game",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_game(
+            lambda game: (
+                round(game.stats.seconds / game.stats.play_count / 60)
+                if game.stats and game.stats.play_count
+                else None
+            )
+        ),
+    ),
+    PsnSensorDescription(
+        key="game_trophies_earned",
+        source="game",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_progress(lambda progress: progress.earned.total),
+        attributes_fn=_dlc_attributes,
+    ),
+    PsnSensorDescription(
+        key="game_trophies_total",
+        source="game",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_progress(lambda progress: progress.defined.total),
+    ),
+    PsnSensorDescription(
+        key="game_trophies_open",
+        source="game",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_progress(
+            lambda progress: progress.defined.total - progress.earned.total
+        ),
+    ),
+    # Trophies
+    PsnSensorDescription(
+        key="last_trophy",
+        source="trophies",
+        value_fn=lambda data: _text(data.trophies.latest and data.trophies.latest.name),
+        attributes_fn=lambda data: _trophy_attributes(data.trophies.latest),
+    ),
+    PsnSensorDescription(
+        key="rarest_trophy",
+        source="trophies",
+        value_fn=lambda data: _text(data.trophies.rarest and data.trophies.rarest.name),
+        attributes_fn=lambda data: _trophy_attributes(data.trophies.rarest),
+    ),
+    PsnSensorDescription(
+        key="easiest_open_trophy",
+        source="game",
+        value_fn=_easiest_name,
+        attributes_fn=_easiest_attributes,
+    ),
+    # Account
+    *(
+        PsnSensorDescription(
+            key=f"trophies_{kind}",
+            source="account",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+            value_fn=_account(
+                lambda account, kind=kind: (
+                    getattr(account.trophies, kind) if account.trophies else None
+                )
+            ),
         )
+        for kind in (*TROPHY_TYPES, "total")
+    ),
+    PsnSensorDescription(
+        key="last_online",
+        source="presence",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda data: data.cache.data.last_online,
+    ),
+    PsnSensorDescription(
+        key="games_played",
+        source="library",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_library(lambda library: len(library.stats)),
+    ),
+    PsnSensorDescription(
+        key="games_completed",
+        source="library",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_library(lambda library: library.completed),
+    ),
+    PsnSensorDescription(
+        key="total_play_time",
+        source="library",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        suggested_display_precision=1,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_library(lambda library: _hours(library.seconds)),
+    ),
+    PsnSensorDescription(
+        key="most_played_game",
+        source="library",
+        value_fn=_library(
+            lambda library: (
+                _text(library.top_games[0].name) if library.top_games else None
+            )
+        ),
+        attributes_fn=_top_games,
+    ),
+    # Session, measured locally
+    PsnSensorDescription(
+        key="session_start",
+        source="sessions",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda data: data.sessions.started_at,
+    ),
+    PsnSensorDescription(
+        key="session_duration",
+        source="sessions",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: (
+            int(data.sessions.seconds // 60)
+            if data.sessions.seconds is not None
+            else None
+        ),
+    ),
+    PsnSensorDescription(
+        key="play_time_today",
+        source="sessions",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        suggested_display_precision=1,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda data: _hours(data.sessions.played(1)),
+    ),
+    PsnSensorDescription(
+        key="play_time_week",
+        source="sessions",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        suggested_display_precision=1,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: _hours(data.sessions.played(7)),
+    ),
+)
 
+STATUS_SENSOR = PsnSensorDescription(
+    key="status",
+    unique_id="psn_status",
+    source="presence",
+    device_class=SensorDeviceClass.ENUM,
+    options=["Online", "Offline", "Playing"],
+    value_fn=get_status,
+    attributes_fn=get_status_attributes,
+)
 
-class PsnSensor(PSNEntity, SensorEntity):
-    """PSN Sensor Class."""
+CONSOLE_STATUS_SENSOR = PsnSensorDescription(
+    key="console_status",
+    unique_id="psn_console_status",
+    source="presence",
+    device_class=SensorDeviceClass.ENUM,
+    options=["Online", "Offline", "Playing", "Rest Mode"],
+    value_fn=lambda data: None,
+)
 
-    entity_description = PSN_SENSOR
+FRIENDS_SENSOR = PsnSensorDescription(
+    key="friends_online",
+    source="friends",
+    state_class=SensorStateClass.MEASUREMENT,
+    value_fn=lambda data: data.friends.data.online_count if data.friends.data else None,
+    attributes_fn=lambda data: (
+        {
+            "online_friends": list(data.friends.data.online),
+            "friends_total": data.friends.data.total,
+        }
+        if data.friends.data
+        else None
+    ),
+)
 
-    def __init__(self, coordinator, description: PsnSensorEntityDescription) -> None:
-        """Initialize PSN Sensor."""
-        super().__init__(coordinator)
-        self._attr_unique_id = (
-            f"{coordinator.data.get('username').lower()}_{description.unique_id}"
+# Existing sensors behind the option "attributes_as_entities".
+ADDITIONAL_SENSORS: tuple[PsnSensorDescription, ...] = (
+    PsnSensorDescription(
+        key="title",
+        unique_id="psn_title_name_attr",
+        source="game",
+        value_fn=_game(lambda game: _text(game.name)),
+    ),
+    PsnSensorDescription(
+        key="platform",
+        unique_id="psn_platform_attr",
+        source="game",
+        value_fn=_game(lambda game: game.format),
+    ),
+    PsnSensorDescription(
+        key="description",
+        unique_id="psn_title_description_attr",
+        source="game",
+        value_fn=_game(
+            lambda game: _text(game.details.description) if game.details else None
+        ),
+    ),
+    PsnSensorDescription(
+        key="genres",
+        unique_id="psn_title_genre_attr",
+        source="game",
+        value_fn=_game(
+            lambda game: (
+                _text(", ".join(game.details.genres)) or None if game.details else None
+            )
+        ),
+    ),
+    PsnSensorDescription(
+        key="content_rating",
+        unique_id="psn_content_rating_attr",
+        source="game",
+        value_fn=_game(
+            lambda game: _text(game.details.content_rating) if game.details else None
+        ),
+    ),
+    PsnSensorDescription(
+        key="star_rating",
+        unique_id="psn_star_rating_attr",
+        source="game",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_game(lambda game: game.details.star_rating if game.details else None),
+    ),
+    PsnSensorDescription(
+        key="play_count",
+        unique_id="psn_play_count_attr",
+        source="game",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_game(lambda game: game.stats.play_count if game.stats else None),
+    ),
+    PsnSensorDescription(
+        key="play_duration",
+        unique_id="psn_play_duration_attr",
+        source="game",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        suggested_display_precision=1,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_game(lambda game: _hours(game.stats.seconds) if game.stats else None),
+    ),
+    PsnSensorDescription(
+        key="trophy_title_progress",
+        unique_id="psn_trophy_title_progress_attr",
+        source="game",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_progress(lambda progress: progress.progress),
+    ),
+    PsnSensorDescription(
+        key="trophy_next_level_progress",
+        unique_id="psn_trophy_next_level_progress_attr",
+        source="account",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=_account(lambda account: account.level_progress),
+    ),
+    *(
+        PsnSensorDescription(
+            key=f"trophy_{kind}_{suffix}",
+            unique_id=f"psn_trophy_{kind}_{suffix}_attr",
+            source="game",
+            state_class=SensorStateClass.MEASUREMENT,
+            value_fn=_progress(
+                lambda progress, kind=kind, field=field: getattr(
+                    getattr(progress, field), kind
+                )
+            ),
         )
-        self._attr_name = description.name
+        for suffix, field in (("total", "defined"), ("earned", "earned"))
+        for kind in TROPHY_TYPES
+    ),
+)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: PsnConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Set up the sensors."""
+    runtime = entry.runtime_data
+    entities: list[SensorEntity] = [
+        PsnStatusSensor(runtime, STATUS_SENSOR),
+        PsnConsoleStatusSensor(runtime, CONSOLE_STATUS_SENSOR, entry),
+        *(PsnSensor(runtime, description) for description in SENSORS),
+    ]
+    if entry.options.get(CONF_EXPOSE_ATTRIBUTES_AS_ENTITIES) is True:
+        entities += [
+            PsnSensor(runtime, description) for description in ADDITIONAL_SENSORS
+        ]
+    if runtime.friends is not None:
+        entities.append(PsnSensor(runtime, FRIENDS_SENSOR))
+    async_add_entities(entities)
+
+
+class PsnSensor(PsnEntity, SensorEntity):
+    """A sensor that holds its last value during a PSN outage."""
+
+    entity_description: PsnSensorDescription
+    _unrecorded_attributes = frozenset({"dlc", "online_friends", "top_games"})
+
+    def __init__(
+        self,
+        runtime: PsnRuntimeData,
+        description: PsnSensorDescription,
+        *more_sources: Any,
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(
+            runtime,
+            description.unique_id or description.key,
+            getattr(runtime, description.source),
+            *more_sources,
+        )
         self.entity_description = description
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        self.async_write_ha_state()
+        self._attr_translation_key = description.key
 
     @property
-    def native_value(self) -> StateType:
-        """Return native value for entity."""
-        return self.entity_description.value_fn(self.coordinator.data)
+    def native_value(self) -> Value:
+        """Return the value."""
+        return self.entity_description.value_fn(self.runtime)
 
     @property
-    def extra_state_attributes(self) -> dict[str, str]:
-        """Return the state attributes of the entity."""
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the attributes."""
         if self.entity_description.attributes_fn is None:
-            return {}
-        if self.coordinator.data.get("title_metadata").get("npTitleId") is not None:
-            return self.entity_description.attributes_fn(self.coordinator.data)
-        if self.entity_description.key == "trophy_summary":
-            return self.entity_description.attributes_fn(self.coordinator.data)
+            return None
+        return self.entity_description.attributes_fn(self.runtime)
+
+
+class PsnStatusSensor(PsnSensor):
+    """PSN status; only this statement needs an answer from PSN."""
+
+    def __init__(
+        self, runtime: PsnRuntimeData, description: PsnSensorDescription
+    ) -> None:
+        """Follow the presence, and the game for the attributes."""
+        super().__init__(runtime, description, runtime.game, runtime.account)
+
+    @property
+    def available(self) -> bool:
+        """Return whether PSN answers."""
+        return self.runtime.presence.last_update_success
 
 
 class PsnConsoleStatusSensor(PsnSensor):
     """Physical PS5 status from local and optional power evidence."""
 
     def __init__(
-        self, coordinator, console_coordinator, description, config_entry
+        self,
+        runtime: PsnRuntimeData,
+        description: PsnSensorDescription,
+        entry: PsnConfigEntry,
     ) -> None:
         """Initialize the console status sensor."""
-        super().__init__(coordinator, description)
-        self._console_coordinator = console_coordinator
-        self._power_entity_id = config_entry.options.get(CONF_POWER_SENSOR)
-        self._power_value: float | None = None
-        self._cancel_power_update: Callable[[], None] | None = None
-        self._cancel_transition_grace: Callable[[], None] | None = None
-        self._last_local_console_status: str | None = None
-        self._local_evidence_missing_since: float | None = None
-        configured_threshold = parse_power_value(
-            config_entry.options.get(
-                CONF_REST_MODE_THRESHOLD, DEFAULT_REST_MODE_THRESHOLD
-            )
-        )
-        self._rest_mode_threshold = (
-            configured_threshold
-            if configured_threshold is not None and configured_threshold >= 0
+        sources = (runtime.local,) if runtime.local is not None else ()
+        super().__init__(runtime, description, *sources)
+        threshold = parse_power_value(entry.options.get(CONF_REST_MODE_THRESHOLD))
+        self._threshold = (
+            threshold
+            if threshold is not None and threshold >= 0
             else DEFAULT_REST_MODE_THRESHOLD
         )
+        self._power_entity_id = entry.options.get(CONF_POWER_SENSOR)
+        self._power: PowerEvidence | None = None
+        self._cancel_grace: CALLBACK_TYPE | None = None
+        self._last_local_status: str | None = None
+        self._evidence_missing_since: float | None = None
         self._status: str | None = None
-        self._update_status()
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to independent local-console and power updates."""
+        self._power = PowerEvidence(
+            self.hass,
+            self._power_entity_id,
+            lambda watts: watts <= self._threshold if watts is not None else None,
+            self._handle_update,
+        )
+        self._power.async_start()
+        self._update_status()
         await super().async_added_to_hass()
-        if self._console_coordinator is not None:
-            self.async_on_remove(
-                self._console_coordinator.async_add_listener(
-                    self._handle_console_update
-                )
-            )
-
-        if self._power_entity_id is not None:
-            self._update_power_value()
-            self._update_status()
-            self.async_on_remove(
-                async_track_state_change_event(
-                    self.hass,
-                    [self._power_entity_id],
-                    self._handle_power_state_change,
-                )
-            )
 
     async def async_will_remove_from_hass(self) -> None:
-        """Cancel a pending power update before removal."""
-        if self._cancel_power_update is not None:
-            self._cancel_power_update()
-            self._cancel_power_update = None
-        if self._cancel_transition_grace is not None:
-            self._cancel_transition_grace()
-            self._cancel_transition_grace = None
+        """Cancel pending timers before removal."""
+        if self._power is not None:
+            self._power.async_stop()
+        self._end_grace()
         await super().async_will_remove_from_hass()
-
-    @callback
-    def _handle_power_state_change(self, _event) -> None:
-        """Debounce power changes before updating the status."""
-        if self._cancel_power_update is not None:
-            self._cancel_power_update()
-        self._cancel_power_update = async_call_later(
-            self.hass,
-            POWER_SENSOR_DEBOUNCE_SECONDS,
-            self._apply_power_state_change,
-        )
-
-    @callback
-    def _apply_power_state_change(self, _now) -> None:
-        """Apply the latest power state after the debounce period."""
-        self._cancel_power_update = None
-        self._update_power_value()
-        self._update_status()
-        self.async_write_ha_state()
-
-    @callback
-    def _update_power_value(self) -> None:
-        """Cache valid numeric power evidence from Home Assistant state."""
-        state = self.hass.states.get(self._power_entity_id)
-        self._power_value = parse_power_value(state.state if state else None)
 
     @callback
     def _update_status(self) -> None:
         """Update physical console status from independent evidence."""
-        data = self.coordinator.data
-        online_status = data.get("platform", {}).get("onlineStatus")
-        has_active_title = (
-            self.coordinator.last_update_success
-            and online_status == "online"
-            and data.get("available") is True
-            and data.get("title_metadata", {}).get("npTitleId") is not None
+        # Use PSN only to distinguish Playing while locally awake.
+        active_title = self.runtime.presence.last_update_success and has_active_title(
+            self.runtime.presence.data
         )
-        local_status = None
-        if self._console_coordinator is not None:
-            local_status = self._console_coordinator.data
-            if local_status is not None:
-                local_status = getattr(local_status, "value", local_status)
+        local_status = self.runtime.monitor.local_status
+        watts = self._power.watts if self._power is not None else None
         if local_status in ("AWAKE", "STANDBY"):
-            self._end_transition_grace()
+            self._end_grace()
             self._status = derive_console_status(
-                local_status,
-                has_active_title,
-                self._power_value,
-                self._rest_mode_threshold,
+                local_status, active_title, watts, self._threshold
             )
-            self._last_local_console_status = self._status
+            self._last_local_status = self._status
             return
 
         missing_for = None
-        if self._last_local_console_status is not None:
+        if self._last_local_status is not None:
             now = monotonic()
-            if self._local_evidence_missing_since is None:
-                self._local_evidence_missing_since = now
-                self._cancel_transition_grace = async_call_later(
+            if self._evidence_missing_since is None:
+                self._evidence_missing_since = now
+                self._cancel_grace = async_call_later(
                     self.hass,
                     CONSOLE_STATUS_TRANSITION_GRACE_SECONDS,
-                    self._expire_transition_grace,
+                    self._expire_grace,
                 )
-            missing_for = now - self._local_evidence_missing_since
+            missing_for = now - self._evidence_missing_since
         self._status = derive_console_status(
             local_status,
-            has_active_title,
-            self._power_value,
-            self._rest_mode_threshold,
-            self._last_local_console_status,
+            active_title,
+            watts,
+            self._threshold,
+            self._last_local_status,
             missing_for,
         )
 
     @callback
-    def _end_transition_grace(self) -> None:
+    def _end_grace(self) -> None:
         """End any transition grace when local evidence returns."""
-        if self._cancel_transition_grace is not None:
-            self._cancel_transition_grace()
-            self._cancel_transition_grace = None
-        self._local_evidence_missing_since = None
+        if self._cancel_grace is not None:
+            self._cancel_grace()
+            self._cancel_grace = None
+        self._evidence_missing_since = None
 
     @callback
-    def _expire_transition_grace(self, _now) -> None:
+    def _expire_grace(self, _now: datetime) -> None:
         """Re-evaluate fallback evidence when the transition grace expires."""
-        self._cancel_transition_grace = None
-        if self._local_evidence_missing_since is not None:
-            self._local_evidence_missing_since = min(
-                self._local_evidence_missing_since,
+        self._cancel_grace = None
+        if self._evidence_missing_since is not None:
+            self._evidence_missing_since = min(
+                self._evidence_missing_since,
                 monotonic() - CONSOLE_STATUS_TRANSITION_GRACE_SECONDS,
             )
-        if self._power_entity_id is not None:
-            self._update_power_value()
-        self._update_status()
-        self.async_write_ha_state()
+        if self._power is not None:
+            self._power.async_read()
+        self._handle_update()
 
     @callback
-    def _handle_coordinator_update(self) -> None:
-        """Use PSN only to distinguish Playing while locally awake."""
-        self._update_status()
-        self.async_write_ha_state()
-
-    @callback
-    def _handle_console_update(self) -> None:
-        """Handle a local PS5 status update."""
+    def _handle_update(self) -> None:
+        """Handle new evidence of any source."""
         self._update_status()
         self.async_write_ha_state()
 
@@ -667,29 +745,3 @@ class PsnConsoleStatusSensor(PsnSensor):
     def native_value(self) -> StateType:
         """Return the physical console status."""
         return self._status
-
-
-class PsnAttributeSensor(PSNEntity, SensorEntity):
-    """PSN Sensor Class."""
-
-    entity_description = PSN_SENSOR
-
-    def __init__(self, coordinator, description: PsnSensorEntityDescription) -> None:
-        """Initialize PSN Sensor."""
-        super().__init__(coordinator)
-        self._attr_unique_id = (
-            f"{coordinator.data.get('username').lower()}_{description.unique_id}"
-        )
-        self._attr_name = description.name
-        self.entity_description = description
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        self.async_write_ha_state()
-
-    @property
-    def native_value(self) -> StateType:
-        """Return native value for entity."""
-        attributes = get_status_attr(self.coordinator.data)
-        return self.entity_description.value_fn(attributes)
