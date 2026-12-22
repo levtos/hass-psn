@@ -32,12 +32,14 @@
           "attributes_as_entities": "Créer des attributs supplémentaires en tant qu'entités",
           "ps5_host": "Hôte ou adresse IP de la PS5",
           "power_sensor": "Capteur de puissance",
-          "rest_mode_threshold": "Seuil de puissance hors ligne"
+          "rest_mode_threshold": "Seuil de puissance hors ligne",
+          "console_on_threshold": "Console considérée comme allumée à partir de (watts)"
         },
         "data_description": {
           "ps5_host": "Hôte local ou adresse IP facultative de la PS5 pour l'état physique de la console. Les requêtes d'état ne nécessitent pas d'association.",
           "power_sensor": "Capteur de puissance facultatif servant de preuve de secours qu'une PS5 inaccessible est éteinte.",
-          "rest_mode_threshold": "Une PS5 inaccessible est considérée hors ligne uniquement lorsque la puissance est inférieure ou égale à cette valeur."
+          "rest_mode_threshold": "Une PS5 inaccessible est considérée hors ligne uniquement lorsque la puissance est inférieure ou égale à cette valeur.",
+          "console_on_threshold": "Sans réponse locale de la PS5, le lecteur de la console est allumé lorsque la puissance est supérieure ou égale à cette valeur."
         }
       }
     }

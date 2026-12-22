@@ -58,7 +58,8 @@ After the device is configured, the integration exposes:
 - A PSN-oriented **Status** sensor (`Playing`, `Online`, or `Offline`).
 - A separate physical **Console Status** sensor.
 - PlayStation Network trophy sensors.
-- A media player with the current game title and cover art.
+- A **console media player** (`PS5 Console`, or `PS4 Console` for existing PS4 players) with the current game title and cover art.
+- A **PlayStation App media player** that is on while PSN reports the app as the online primary device.
 - Optional top-level sensors for title metadata such as platform, genre, content rating, play count, play duration, and trophy progress.
 
 Enable **Expose attributes as entities** in the integration options to create the additional metadata sensors, including **Genres**.
@@ -78,6 +79,18 @@ The physical status follows these rules:
 After previously valid local evidence, a temporary discovery gap keeps the last Console Status for up to 45 seconds. New local `AWAKE` or `STANDBY` evidence is applied immediately; after the grace expires, the normal power fallback and availability rules resume. This grace is runtime-only and is not persisted across Home Assistant restarts.
 
 The optional power sensor is fallback evidence for `Offline`; it does not detect `Rest Mode`. PSN alone never creates a positive physical console state, so using the PlayStation mobile app cannot make an unreachable console appear online. Without a configured PS5 host, the existing PSN entities continue to work unchanged; the Console Status entity requires conclusive local or low-power evidence to become available.
+
+### Media players
+
+Both media players always exist and keep a fixed identity, no matter which device PSN reports when Home Assistant starts. The console is on or off according to the first available evidence:
+
+1. Local PS5 response: `AWAKE` -> on, `STANDBY` -> off.
+2. Power sensor: at or above **Console counts as on from (watts)** -> on, below -> off. The default is 40 W. Changes are applied after 5 seconds.
+3. PSN: on only when PSN reports the account online on a PS5 or PS4.
+
+A console that is on shows `playing` with a running PS5 or PS4 title, otherwise `on` with "Browsing the menu". A console that is off never shows a title. The PlayStation App or a PC alone never turns the console on.
+
+PSN only names one primary device at a time. While you play on the console, the app player can therefore be off although the app is open, and the other way round. During a PSN outage both players are unavailable, like all other PSN entities.
 
 ## Temporary PSN outages
 

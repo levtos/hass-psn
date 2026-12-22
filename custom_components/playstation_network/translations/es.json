@@ -32,12 +32,14 @@
           "attributes_as_entities": "Crear atributos adicionales como entidades",
           "ps5_host": "Host o dirección IP de PS5",
           "power_sensor": "Sensor de potencia",
-          "rest_mode_threshold": "Umbral de potencia sin conexión"
+          "rest_mode_threshold": "Umbral de potencia sin conexión",
+          "console_on_threshold": "La consola se considera encendida desde (vatios)"
         },
         "data_description": {
           "ps5_host": "Host local o dirección IP opcional de PS5 para el estado físico de la consola. Las consultas de estado no requieren emparejamiento.",
           "power_sensor": "Sensor de potencia opcional como evidencia alternativa de que una PS5 inaccesible está apagada.",
-          "rest_mode_threshold": "Una PS5 inaccesible solo se considera apagada cuando la potencia es menor o igual a este valor."
+          "rest_mode_threshold": "Una PS5 inaccesible solo se considera apagada cuando la potencia es menor o igual a este valor.",
+          "console_on_threshold": "Sin respuesta local de la PS5, el reproductor de la consola está encendido cuando la potencia es mayor o igual a este valor."
         }
       }
     }
