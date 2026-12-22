@@ -1,26 +1,47 @@
 {
   "config": {
+    "abort": {
+      "already_configured": "This account is already configured",
+      "already_in_progress": "Setup is already in progress",
+      "reauth_successful": "Reauthentication was successful",
+      "reconfigure_successful": "The new NPSSO code was saved",
+      "unique_id_mismatch": "The NPSSO code belongs to a different PlayStation account. Please sign in with the account of this entry."
+    },
+    "error": {
+      "cannot_connect": "PSN is not reachable at the moment. Please try again later.",
+      "invalid_auth": "PSN rejected the NPSSO code. It is wrong or has expired.",
+      "unknown": "Unexpected error"
+    },
     "step": {
       "user": {
+        "description": "To obtain your NPSSO code, log in to your [PlayStation account]({psn_link}) first. Then [click here]({npsso_link}) to retrieve the code.",
         "data": {
-          "npsso": "[%key:common::config_flow::data::npsso%]"
+          "npsso": "NPSSO code"
+        },
+        "data_description": {
+          "npsso": "The code itself or the whole displayed text"
         }
       },
       "reauth_confirm": {
+        "title": "Reauthenticate with new NPSSO code",
+        "description": "To obtain your NPSSO code, log in to your [PlayStation account]({psn_link}) first. Then [click here]({npsso_link}) to retrieve the code.",
         "data": {
-          "npsso": "[%key:common::config_flow::data::npsso%]"
+          "npsso": "NPSSO code"
         },
-        "title": "[%key:common::config_flow::title%]"
+        "data_description": {
+          "npsso": "The code itself or the whole displayed text"
+        }
+      },
+      "reconfigure": {
+        "title": "Replace NPSSO code",
+        "description": "To obtain your NPSSO code, log in to your [PlayStation account]({psn_link}) first. Then [click here]({npsso_link}) to retrieve the code.",
+        "data": {
+          "npsso": "NPSSO code"
+        },
+        "data_description": {
+          "npsso": "The code itself or the whole displayed text"
+        }
       }
-    },
-    "error": {
-      "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
-      "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
-      "unknown": "[%key:common::config_flow::error::unknown%]"
-    },
-    "abort": {
-      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
-      "already_in_progress": "[%key:common::config_flow::abort::already_in_progress%]"
     }
   },
   "options": {
@@ -32,15 +53,240 @@
           "ps5_host": "PS5 host or IP address",
           "power_sensor": "Power sensor",
           "rest_mode_threshold": "Offline power threshold",
-          "console_on_threshold": "Console counts as on from (watts)"
+          "console_on_threshold": "Console counts as on from (watts)",
+          "friends_online": "Show friends online",
+          "notify_groups": "Create notify entities for message groups"
         },
         "data_description": {
           "ps5_host": "Optional local PS5 host or IP address used for physical Console Status. Pairing is not required for status queries.",
           "power_sensor": "Optional power sensor used as fallback evidence that an unreachable PS5 is offline.",
           "rest_mode_threshold": "An unreachable PS5 is considered offline only when power is at or below this value.",
-          "console_on_threshold": "Without a local PS5 response, the console media player is on when power is at or above this value."
+          "console_on_threshold": "Without a local PS5 response, the console media player is on when power is at or above this value.",
+          "friends_online": "Adds a sensor with the number and the names of your friends who are online.",
+          "notify_groups": "Adds one entity for each existing PSN message group."
         }
       }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "trophy_level": {
+        "name": "Trophy Level"
+      },
+      "status": {
+        "name": "Status"
+      },
+      "playstation_plus": {
+        "name": "Playstation Plus"
+      },
+      "about_me": {
+        "name": "About Me"
+      },
+      "console_status": {
+        "name": "Console Status"
+      },
+      "last_played": {
+        "name": "Last Played"
+      },
+      "first_played": {
+        "name": "First Played"
+      },
+      "average_session": {
+        "name": "Average Play Time per Start"
+      },
+      "game_trophies_earned": {
+        "name": "Game Trophies Earned"
+      },
+      "game_trophies_total": {
+        "name": "Game Trophies Total"
+      },
+      "game_trophies_open": {
+        "name": "Game Trophies Open"
+      },
+      "last_trophy": {
+        "name": "Last Trophy"
+      },
+      "rarest_trophy": {
+        "name": "Rarest Trophy"
+      },
+      "easiest_open_trophy": {
+        "name": "Easiest Open Trophy"
+      },
+      "trophies_platinum": {
+        "name": "Platinum Trophies"
+      },
+      "trophies_gold": {
+        "name": "Gold Trophies"
+      },
+      "trophies_silver": {
+        "name": "Silver Trophies"
+      },
+      "trophies_bronze": {
+        "name": "Bronze Trophies"
+      },
+      "trophies_total": {
+        "name": "Trophies"
+      },
+      "last_online": {
+        "name": "Last Online"
+      },
+      "games_played": {
+        "name": "Games"
+      },
+      "games_completed": {
+        "name": "Completed Games"
+      },
+      "total_play_time": {
+        "name": "Total Play Time"
+      },
+      "most_played_game": {
+        "name": "Most Played Game"
+      },
+      "session_start": {
+        "name": "Session Start"
+      },
+      "session_duration": {
+        "name": "Session Duration"
+      },
+      "play_time_today": {
+        "name": "Play Time Today"
+      },
+      "play_time_week": {
+        "name": "Play Time Last 7 Days"
+      },
+      "friends_online": {
+        "name": "Friends Online"
+      },
+      "title": {
+        "name": "Title"
+      },
+      "platform": {
+        "name": "Platform"
+      },
+      "description": {
+        "name": "Description"
+      },
+      "genres": {
+        "name": "Genres"
+      },
+      "content_rating": {
+        "name": "Content Rating"
+      },
+      "star_rating": {
+        "name": "Star Rating"
+      },
+      "play_count": {
+        "name": "Play Count"
+      },
+      "play_duration": {
+        "name": "Play Duration"
+      },
+      "trophy_title_progress": {
+        "name": "Trophy Title Progress"
+      },
+      "trophy_next_level_progress": {
+        "name": "Trophy Level Progress"
+      },
+      "trophy_platinum_total": {
+        "name": "Total Platinum Trophies"
+      },
+      "trophy_gold_total": {
+        "name": "Total Gold Trophies"
+      },
+      "trophy_silver_total": {
+        "name": "Total Silver Trophies"
+      },
+      "trophy_bronze_total": {
+        "name": "Total Bronze Trophies"
+      },
+      "trophy_platinum_earned": {
+        "name": "Earned Platinum Trophies"
+      },
+      "trophy_gold_earned": {
+        "name": "Earned Gold Trophies"
+      },
+      "trophy_silver_earned": {
+        "name": "Earned Silver Trophies"
+      },
+      "trophy_bronze_earned": {
+        "name": "Earned Bronze Trophies"
+      }
+    },
+    "binary_sensor": {
+      "playstation_plus": {
+        "name": "Playstation Plus"
+      }
+    },
+    "image": {
+      "avatar": {
+        "name": "Avatar"
+      },
+      "game_cover": {
+        "name": "Game Cover"
+      },
+      "last_trophy": {
+        "name": "Last Trophy"
+      }
+    },
+    "media_player": {
+      "ps5_console": {
+        "name": "PS5 Console"
+      },
+      "ps4_console": {
+        "name": "PS4 Console"
+      },
+      "playstation_app": {
+        "name": "PlayStation App"
+      }
+    },
+    "event": {
+      "trophy_earned": {
+        "name": "Trophy Earned",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "bronze": "Bronze",
+              "silver": "Silver",
+              "gold": "Gold",
+              "platinum": "Platinum"
+            }
+          },
+          "trophy_name": {
+            "name": "Name"
+          },
+          "trophy_detail": {
+            "name": "Description"
+          },
+          "game": {
+            "name": "Game"
+          },
+          "rarity": {
+            "name": "Rarity"
+          },
+          "earn_rate": {
+            "name": "Earn rate"
+          },
+          "earned_at": {
+            "name": "Earned at"
+          }
+        }
+      }
+    },
+    "notify": {
+      "group": {
+        "name": "Group {name}"
+      }
+    }
+  },
+  "exceptions": {
+    "send_message_failed": {
+      "message": "The PSN message could not be sent ({error})"
+    },
+    "user_not_found": {
+      "message": "The PSN message was not sent: online ID not found"
+    },
+    "not_loaded": {
+      "message": "The PlayStation Network integration is not loaded"
     }
   }
 }

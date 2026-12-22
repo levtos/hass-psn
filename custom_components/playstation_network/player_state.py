@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
-from typing import Any
+from collections.abc import Collection
+
+from .models import ActiveTitle, Presence
 
 PS5 = "PS5"
 PS4 = "PS4"
@@ -26,13 +27,9 @@ def select_console_platform(username: str, existing_unique_ids: Collection[str])
     return PS5
 
 
-def is_online_on(data: Mapping[str, Any], *platforms: str) -> bool:
+def is_online_on(presence: Presence, *platforms: str) -> bool:
     """Return whether PSN reports its primary device online on a platform."""
-    platform = data.get("platform") or {}
-    return (
-        platform.get("onlineStatus") == "online"
-        and platform.get("platform") in platforms
-    )
+    return presence.online_status == "online" and presence.platform in platforms
 
 
 def derive_power_evidence(power: float | None, threshold: float) -> bool | None:
@@ -43,7 +40,7 @@ def derive_power_evidence(power: float | None, threshold: float) -> bool | None:
 def derive_console_on(
     local_status: str | None,
     power_evidence: bool | None,
-    data: Mapping[str, Any],
+    presence: Presence,
 ) -> bool:
     """Decide whether the console is on: local status, then power, then PSN."""
     if local_status == "AWAKE":
@@ -52,16 +49,17 @@ def derive_console_on(
         return False
     if power_evidence is not None:
         return power_evidence
-    return is_online_on(data, *CONSOLE_PLATFORMS)
+    return is_online_on(presence, *CONSOLE_PLATFORMS)
 
 
-def active_console_title(data: Mapping[str, Any]) -> Mapping[str, Any] | None:
+def is_console_title(title: ActiveTitle) -> bool:
+    """Return whether a title runs on a PS5 or PS4."""
+    return (title.format or "").upper() in CONSOLE_PLATFORMS
+
+
+def active_console_title(presence: Presence) -> ActiveTitle | None:
     """Return the running PS5/PS4 title, independent of the primary PSN device."""
-    title = data.get("title_metadata") or {}
-    if (
-        data.get("available") is True
-        and title.get("npTitleId") is not None
-        and str(title.get("format")).upper() in CONSOLE_PLATFORMS
-    ):
+    title = presence.title
+    if presence.available and title is not None and is_console_title(title):
         return title
     return None

@@ -1,42 +1,46 @@
-"""Base entity for PSN Integration"""
+"""Base entity of the PSN integration."""
 
-from homeassistant.core import HomeAssistant
+from __future__ import annotations
+
+from typing import Any
+
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity import Entity
 
-from .const import DOMAIN, PSN_COORDINATOR
-from .coordinator import PsnCoordinator
-
-
-async def async_setup_entry(hass: HomeAssistant, config_entry):
-    """Add sensors for passed config_entry in HA."""
-    coordinator = hass.data[DOMAIN][config_entry.entry_id][PSN_COORDINATOR]
+from .const import DOMAIN, NPSSO_LINK
+from .coordinator import PsnRuntimeData
 
 
-class PSNEntity(CoordinatorEntity[PsnCoordinator]):
-    """Common entity class for all PSN entities"""
+class PsnEntity(Entity):
+    """Entity on the one PSN device, updated by one or more sources.
 
-    def __init__(self, coordinator) -> None:
-        """Initialize PSN Entity."""
-        super().__init__(coordinator)
-        self.coordinator = coordinator
-        self.coordinator.entities.append(self)
+    A source is a coordinator or anything else with async_add_listener.
+    Values are held during a PSN outage, so entities stay available unless a
+    subclass says otherwise.
+    """
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return the device info."""
-        username = "PSN"
-        if len(self.coordinator.data.get("username")) > 0:
-            username = self.coordinator.data.get("username")
+    _attr_has_entity_name = True
+    _attr_should_poll = False
 
-        return DeviceInfo(
-            identifiers={(DOMAIN, username)},
-            name=username,
+    def __init__(self, runtime: PsnRuntimeData, unique_id: str, *sources: Any) -> None:
+        """Fix the identity."""
+        self.runtime = runtime
+        self._sources = sources
+        self._attr_unique_id = f"{runtime.username.lower()}_{unique_id}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, runtime.username)},
+            name=runtime.username,
             manufacturer="Sony",
             model="Playstation Network",
-            configuration_url="https://ca.account.sony.com/api/v1/ssocookie",
+            configuration_url=NPSSO_LINK,
         )
 
-    @property
-    def should_poll(self) -> bool:
-        return False
+    async def async_added_to_hass(self) -> None:
+        """Follow the sources."""
+        await super().async_added_to_hass()
+        for source in self._sources:
+            self.async_on_remove(source.async_add_listener(self._handle_update))
+
+    def _handle_update(self) -> None:
+        """Write the new state."""
+        self.async_write_ha_state()

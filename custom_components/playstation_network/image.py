@@ -1,55 +1,95 @@
-"""Image sensor platform for the PlayStation Network."""
+"""Images of the PSN integration."""
 
-from homeassistant.components.image import ImageEntity
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from homeassistant.components.image import ImageEntity, ImageEntityDescription
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, PSN_COORDINATOR
-from .entity import PSNEntity
+from .coordinator import PsnConfigEntry, PsnRuntimeData
+from .entity import PsnEntity
 
 
-async def async_setup_entry(hass: HomeAssistant, config_entry, async_add_entities):
-    """Add sensors for passed config_entry in HA."""
-    coordinator = hass.data[DOMAIN][config_entry.entry_id][PSN_COORDINATOR]
+@dataclass(frozen=True, kw_only=True)
+class PsnImageDescription(ImageEntityDescription):
+    """Describe where an image comes from."""
 
-    async_add_entities([PlaystationProfileImage(coordinator)])
+    source: str
+    url_fn: Callable[[PsnRuntimeData], str | None]
 
 
-class PlaystationProfileImage(PSNEntity, ImageEntity):
-    """Image representing your PlayStation Avatar"""
+IMAGES = (
+    PsnImageDescription(
+        key="playstation_avatar",
+        translation_key="avatar",
+        source="account",
+        url_fn=lambda data: data.account.data.avatar_url if data.account.data else None,
+    ),
+    PsnImageDescription(
+        key="game_cover",
+        translation_key="game_cover",
+        source="game",
+        url_fn=lambda data: data.game.data.image_url if data.game.data else None,
+    ),
+    PsnImageDescription(
+        key="last_trophy_image",
+        translation_key="last_trophy",
+        source="trophies",
+        url_fn=lambda data: (
+            data.trophies.latest.icon_url if data.trophies.latest else None
+        ),
+    ),
+)
 
-    def __init__(self, coordinator) -> None:
-        """Initialize Image."""
-        super().__init__(coordinator)
-        self._attr_extra_state_attributes = {}
-        self.coordinator = coordinator
 
-        self._attr_unique_id = (
-            f"{self.coordinator.data.get('username').lower()}_playstation_avatar"
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: PsnConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Set up the images."""
+    async_add_entities(
+        PsnImage(hass, entry.runtime_data, description) for description in IMAGES
+    )
+
+
+class PsnImage(PsnEntity, ImageEntity):
+    """An image PSN provides as URL."""
+
+    entity_description: PsnImageDescription
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        runtime: PsnRuntimeData,
+        description: PsnImageDescription,
+    ) -> None:
+        """Initialize the image."""
+        ImageEntity.__init__(self, hass)
+        PsnEntity.__init__(
+            self, runtime, description.key, getattr(runtime, description.source)
         )
-
-        ImageEntity.__init__(self, coordinator.hass)
-        self._attr_has_entity_name = True
-        self._attr_name = "Avatar"
-        self._attr_icon = "mdi:face-man-profile"
-        self._attr_image_url = self.get_avatar()
-        self._attr_image_last_updated = dt_util.utcnow()
-
-    def get_avatar(self) -> str:
-        """Return Avatar URL"""
-        previous_image = self._attr_image_url
-        current_image = None
-        for avatar in self.coordinator.data.get("profile", {}).get("avatars", []):
-            if avatar.get("size") == "xl":
-                current_image = avatar.get("url", None)
-
-        if previous_image != current_image:
-            self._cached_image = None
-            self._attr_image_last_updated = dt_util.utcnow()
-
-        return current_image
+        self.entity_description = description
+        self._update_url()
 
     @callback
-    def _handle_coordinator_update(self) -> None:
-        self._attr_image_url = self.get_avatar()
-        self.async_write_ha_state()
+    def _update_url(self) -> bool:
+        """Take over a new URL and drop the picture of the old one."""
+        url = self.entity_description.url_fn(self.runtime)
+        if url == getattr(self, "_current_url", None):
+            return False
+        self._current_url = url
+        self._attr_image_url = url
+        self._cached_image = None
+        self._attr_image_last_updated = dt_util.utcnow() if url else None
+        return True
+
+    @callback
+    def _handle_update(self) -> None:
+        """Write a state only for a new image."""
+        if self._update_url():
+            self.async_write_ha_state()
