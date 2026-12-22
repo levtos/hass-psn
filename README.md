@@ -43,26 +43,100 @@ After installing the custom component and restarting:
 1. Go to **Settings** -> **Devices & Services** -> **Integrations**.
 2. Click **+ ADD INTEGRATION**.
 3. Search for **Playstation Network** and select it.
-4. Supply the NPSSO token from your PlayStation account.
+4. Supply the NPSSO code from your PlayStation account.
 
-To obtain an NPSSO token:
+HA-PSN needs Home Assistant 2026.12 or newer. When the code expires, Home Assistant asks for a new one. You can also replace it earlier with **Reconfigure**; both accept only the account of the entry.
+
+To obtain an NPSSO code:
 
 1. Log in to [PlayStation](https://playstation.com).
 2. Open [the Sony SSO cookie endpoint](https://ca.account.sony.com/api/v1/ssocookie).
-3. Copy only the alphanumeric value after `npsso`.
+3. Copy the value after `npsso`, or the whole displayed text.
 
-## Usage
+## Entities
 
-After the device is configured, the integration exposes:
+All entities belong to one device. Names are available in English and German. Values of the last game, the account and the session are stored: they stay visible while the console is off, during a PSN outage and after a restart.
 
-- A PSN-oriented **Status** sensor (`Playing`, `Online`, or `Offline`).
-- A separate physical **Console Status** sensor.
-- PlayStation Network trophy sensors.
-- A **console media player** (`PS5 Console`, or `PS4 Console` for existing PS4 players) with the current game title and cover art.
-- A **PlayStation App media player** that is on while PSN reports the app as the online primary device.
-- Optional top-level sensors for title metadata such as platform, genre, content rating, play count, play duration, and trophy progress.
+### Status and players
 
-Enable **Expose attributes as entities** in the integration options to create the additional metadata sensors, including **Genres**.
+| Entity | Content |
+| --- | --- |
+| Status | PSN status: `Playing`, `Online` or `Offline` |
+| Console Status | Physical console: `Playing`, `Online`, `Rest Mode` or `Offline` |
+| PS5 Console (or PS4 Console) | Media player with the running game; attributes with format, genres and concept ID |
+| PlayStation App | Media player, on while PSN reports the app as primary device |
+
+### Running or last played game
+
+| Entity | Content |
+| --- | --- |
+| Last Played, First Played | Time |
+| Average Play Time per Start | Minutes |
+| Game Trophies Earned, Total, Open | Number; "Earned" has the DLC progress as attribute `dlc` |
+| Easiest Open Trophy | Open trophy that most players have; hidden trophies stay hidden |
+| Game Cover | Image |
+
+With the option **Create additional attributes as entities**:
+
+| Entity | Content |
+| --- | --- |
+| Title, Platform, Description, Genres, Content Rating | Text |
+| Star Rating, Play Count | Number |
+| Play Duration | Total hours, for example `57.0` |
+| Trophy Title Progress, Trophy Level Progress | Percent |
+| Total and Earned Platinum, Gold, Silver, Bronze Trophies | Number in this game |
+
+### Trophies
+
+| Entity | Content |
+| --- | --- |
+| Last Trophy | Name; attributes with type, game, rarity, earn rate, time and text |
+| Last Trophy (image) | Image |
+| Rarest Trophy | Earned trophy that the fewest players have |
+| Trophy Earned (event) | Fires once per new trophy. The event type is `bronze`, `silver`, `gold` or `platinum`; attributes with name, text, game, rarity, earn rate and time |
+
+### Account
+
+| Entity | Content |
+| --- | --- |
+| Trophy Level | Level; attributes with all trophies and the level progress |
+| Trophies, Platinum, Gold, Silver, Bronze Trophies | Number of the account |
+| Last Online | Time |
+| Games, Completed Games, Total Play Time | Library, updated once a day |
+| Most Played Game | Name; attribute `top_games` with the top 10 |
+| Playstation Plus | Sensor (`Active`, `Inactive`) and binary sensor |
+| About Me, Avatar | Text and image |
+
+### Session, measured by Home Assistant
+
+| Entity | Content |
+| --- | --- |
+| Session Start, Session Duration | Current or last session |
+| Play Time Today, Play Time Last 7 Days | Hours with a running game |
+
+### Optional, off by default
+
+| Option | Entity |
+| --- | --- |
+| Show friends online | Friends Online: number; names as attribute `online_friends` |
+| Create notify entities for message groups | One notify entity for each existing PSN group |
+
+### Example: light up on a platinum trophy
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.my_account_trophy_earned
+    not_from: unavailable
+conditions:
+  - "{{ trigger.to_state.attributes.event_type == 'platinum' }}"
+actions:
+  - action: scene.turn_on
+    target:
+      entity_id: scene.platinum
+```
+
+## How the console state is determined
 
 ### Physical Console Status
 
@@ -90,35 +164,25 @@ Both media players always exist and keep a fixed identity, no matter which devic
 
 A console that is on shows `playing` with a running PS5 or PS4 title, otherwise `on` with "Browsing the menu". A console that is off never shows a title. The PlayStation App or a PC alone never turns the console on.
 
-PSN only names one primary device at a time. While you play on the console, the app player can therefore be off although the app is open, and the other way round. During a PSN outage both players are unavailable, like all other PSN entities.
+PSN only names one primary device at a time. While you play on the console, the app player can therefore be off although the app is open, and the other way round.
 
-## Temporary PSN outages
+## Requests and PSN outages
 
-The integration retries a temporary connection failure, timeout, interrupted
-response, or PSN server error once after two seconds. There is at most one
-additional read attempt per polling cycle; successful earlier calls are not
-replayed. PSNAWP's existing request limiter remains in use.
+PSN data is read in independent stages, see [ADR 0004](docs/adr/0004-polling-stages-and-held-values.md). While you play, the presence is read every 15 seconds and the game every 5 minutes; otherwise the presence is read every minute. This takes about 70 requests in 15 minutes of play. PSN allows 300.
 
-If the retry succeeds, entities remain available and no error is logged. If a
-refresh still fails, the last complete snapshot is retained internally and PSN
-entities become unavailable so cached values are not presented as fresh. The
-automatic polling continues; consecutive server failures gradually delay the
-next poll to at most five minutes. A complete successful refresh restores
-the normal 30-second interval and
-restores availability. Home Assistant logs the first failure of an outage and
-one recovery message, suppressing repeated failures in between. Failure
-messages identify the API operation and exception category.
+If only a part is missing, for example the trophies of a game, everything else keeps working. When the presence cannot be read:
 
-Authentication failures and HTTP 401 request reauthentication. HTTP 403 is
-treated as a resource permission error and does not request reauthentication.
-HTTP 429 is not retried immediately: polling pauses for 15 minutes, matching
-the configured rate window, because PSNAWP 3.0.3 does not expose the server's
-`Retry-After` header. Other client errors and certificate failures do not use
-the short retry. Local Console Status discovery remains independent of PSN.
+- **Status** and the app player become unavailable.
+- The console player stays available if a local answer or a power value exists. A running title is kept for at most 30 minutes, or until the console is switched off.
+- All other values stay as they were.
+
+A temporary failure is retried once after two seconds. Repeated server errors delay the next poll to at most five minutes. After HTTP 429 all PSN requests pause for 15 minutes. HTTP 401 and an expired NPSSO code request a new sign-in. HTTP 403 is treated as a missing permission.
+
+Do not enable debug logging for `psnawp`: that library logs access tokens. The downloadable diagnostics contain no codes, tokens, names or addresses.
 
 ## Messages
 
-The existing `notify.playstation_network` action can send PlayStation Network messages to a user or group. Notifications are retained for compatibility but are not part of the initial HA-PSN feature focus.
+The action `notify.playstation_network` sends a message to one or more online IDs given as `target`. With the option **Create notify entities for message groups**, `notify.send_message` can also send to existing groups.
 
 ## Development focus
 

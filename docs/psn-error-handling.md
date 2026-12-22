@@ -1,5 +1,7 @@
 # PSN fetch failure handling
 
+> Describes 0.10.2 to 0.11.0. Since 1.0.0 [ADR 0004](adr/0004-polling-stages-and-held-values.md) applies.
+
 This hotfix implements [hass-psn#11](https://github.com/Levtos/hass-psn/issues/11).
 The reported connection reset and server error are reproduced with synthetic
 responses in `tests/test_coordinator.py`; the historical reset's exact API

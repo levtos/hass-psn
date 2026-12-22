@@ -1,6 +1,6 @@
 # ADR 0003: Separate media players for the console and the PlayStation App
 
-- Status: accepted
+- Status: accepted; availability during a PSN outage changed by [ADR 0004](0004-polling-stages-and-held-values.md)
 - Date: 2026-12-22
 - Scope: [Issue #16](https://github.com/Levtos/hass-psn/issues/16)
 - Extends: ADR 0002, which kept media-player changes out of scope
